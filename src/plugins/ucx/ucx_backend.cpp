@@ -31,6 +31,9 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include <asio.hpp>
+#ifdef HAVE_CUDA
+#include <cuda_runtime.h>
+#endif
 
 /****************************************
  * Backend request management
@@ -209,6 +212,13 @@ public:
     void
     start() {
         NIXL_ASSERT(!threadActive_);
+#ifdef HAVE_CUDA
+        // Capture the creating (parent) thread's current CUDA device so the
+        // spawned worker/progress thread can bind the same GPU (see operator()).
+        if (cudaGetDevice(&cudaDevice_) != cudaSuccess) {
+            cudaDevice_ = -1;
+        }
+#endif
         threadActive_ = std::make_unique<std::promise<void>>();
         auto active = threadActive_->get_future();
         thread_ = std::make_unique<std::thread>(std::ref(*this));
@@ -242,6 +252,19 @@ public:
     void
     operator()() {
         tlsThread() = this;
+#ifdef HAVE_CUDA
+        // Bind this UCX worker/progress thread to the GPU that was current in
+        // the creating thread. UCX GPU-direct transports (cuda_ipc / GDR)
+        // require the endpoint-creating thread to have the correct CUDA device
+        // current; a freshly-spawned std::thread otherwise defaults to device 0.
+        // For a worker owning non-zero GPUs (e.g. a co-located TP worker on a
+        // node's upper-half GPUs) that mismatch makes UCX bring up only
+        // cuda_copy (am_lane <none>) for intra-agent/self endpoints, failing
+        // createBackend with NIXL_ERR_BACKEND.
+        if (cudaDevice_ >= 0) {
+            cudaSetDevice(cudaDevice_);
+        }
+#endif
         threadActive_->set_value();
         run();
     }
@@ -274,6 +297,11 @@ private:
     std::vector<size_t> workerIds_;
     std::unique_ptr<std::thread> thread_;
     std::unique_ptr<std::promise<void>> threadActive_;
+#ifdef HAVE_CUDA
+    // CUDA device captured from the creating thread in start(), re-applied in
+    // operator() so the spawned thread binds the correct GPU.
+    int cudaDevice_ = -1;
+#endif
 };
 
 class nixlUcxSharedThread : public nixlUcxThread {

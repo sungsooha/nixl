@@ -37,12 +37,22 @@ ucx_backend_dependencies = [asio_dep,
 ucx_backend_include_directories = [nixl_inc_dirs,
                                    utils_inc_dirs]
 
+# Optionally link CUDA so the UCX worker threads can bind the creating thread's
+# GPU (see nixlUcxThread in ucx_backend.cpp). Guarded by HAVE_CUDA like the
+# libfabric/infinia plugins.
+ucx_backend_cpp_args = []
+if cuda_dep.found()
+    ucx_backend_dependencies += [cuda_dep]
+    ucx_backend_cpp_args += ['-DHAVE_CUDA']
+endif
+
 if 'UCX' in static_plugins
     ucx_backend_lib = static_library('UCX',
                ucx_backend_sources,
                dependencies: ucx_backend_dependencies,
                include_directories: ucx_backend_include_directories,
                install: false,
+               cpp_args : ucx_backend_cpp_args,
                name_prefix: 'libplugin_')  # Custom prefix for plugin libraries
 else
     ucx_backend_lib = shared_library('UCX',
@@ -50,7 +60,7 @@ else
                dependencies: ucx_backend_dependencies,
                include_directories: ucx_backend_include_directories,
                install: true,
-               cpp_args : ['-fPIC'],
+               cpp_args : ['-fPIC'] + ucx_backend_cpp_args,
                name_prefix: 'libplugin_',  # Custom prefix for plugin libraries
                install_dir: plugin_install_dir,
                build_rpath: get_option('ucx_path') != '' ? get_option('ucx_path') + '/lib' : '',
